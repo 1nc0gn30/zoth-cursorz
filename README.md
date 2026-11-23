@@ -10,7 +10,7 @@
 
 ## ✦ Overview
 
-Traditional computer-use models force AI agents to serialize all desktop interactions through a single hardware mouse cursor. **Zoth Cursorz** revolutionizes this paradigm by introducing:
+Traditional computer-use models force AI agents to serialize all desktop interactions through a single hardware mouse cursor. **Zoth Cursorz** replaces this bottleneck with:
 1. **Multi-Agent Virtual Cursor Engine**: Spawns up to 16 concurrent virtual agent pointers across multi-monitor setups (dual 1080p, 4K, ultrawide).
 2. **3D Dithered Braille Hologram Lattice Trails**: Visualizes agent trajectories using ordered Bayer dither mathematics and Unicode U+2800 Braille matrices (`⢀⠠⠐⠈⢄⡄⠤⠶⣶⣾⣿`).
 3. **Pixel Character Companions**: Crisp, dithered 1nc0gn30 pixel-art companions floating alongside pointers with procedural breathing and telemetry auras.
