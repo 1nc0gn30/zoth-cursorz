@@ -13,7 +13,7 @@ import urllib.error
 
 API_URL = "http://127.0.0.1:9990"
 
-def usage():
+def usage(exit_code=1):
     print("""Usage: zoth-computer-use <command> [arguments]
 
 Low-Level Actions:
@@ -39,7 +39,7 @@ Examples:
   zoth-computer-use key Return
   zoth-computer-use prompt "Click the terminal new tab button" 1nc0gn30
 """)
-    sys.exit(1)
+    sys.exit(exit_code)
 
 def req(endpoint, data=None, method="GET"):
     url = f"{API_URL}{endpoint}"
@@ -59,6 +59,9 @@ def main():
         usage()
 
     cmd = sys.argv[1]
+
+    if cmd in ("-h", "--help", "help"):
+        usage(0)
 
     if cmd == "status":
         print(json.dumps(req("/api/health"), indent=2))

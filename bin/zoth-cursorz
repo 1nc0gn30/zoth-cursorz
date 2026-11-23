@@ -15,7 +15,7 @@ import urllib.error
 
 API_URL = "http://127.0.0.1:9990"
 
-def usage():
+def usage(exit_code=1):
     print("""Usage: zoth-cursorz <command> [arguments]
 
 Multi-Cursor Commands:
@@ -53,7 +53,7 @@ Android Subsystem Commands:
 
 Attribution: Neal Frazier Tech (@1nc0gn30) • NullAI Platform
 """)
-    sys.exit(1)
+    sys.exit(exit_code)
 
 def req(endpoint, data=None, method="GET"):
     url = f"{API_URL}{endpoint}"
@@ -73,6 +73,9 @@ def main():
         usage()
 
     cmd = sys.argv[1]
+
+    if cmd in ("-h", "--help", "help"):
+        usage(0)
 
     if cmd == "list":
         res = req("/api/cursors")
