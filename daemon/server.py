@@ -14,9 +14,44 @@ from urllib.parse import urlparse, parse_qs
 
 # Ensure daemon package path
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from daemon.config import DAEMON_HOST, DAEMON_PORT, SHARED_MEM_PATH
+from daemon.config import (
+    DAEMON_HOST, DAEMON_PORT, SHARED_MEM_PATH, MAX_BODY_BYTES,
+    TOKEN_FILE, TOKEN_ENV_NAMES,
+)
 from daemon.cursor_manager import CursorManager
 from daemon.input_engine import InputEngine
+
+import hmac
+import os
+
+_token_warned = False
+
+
+def _get_configured_token():
+    for name in TOKEN_ENV_NAMES:
+        val = os.environ.get(name, "").strip()
+        if val:
+            return val
+    try:
+        if os.path.isfile(TOKEN_FILE):
+            return open(TOKEN_FILE, encoding="utf-8").read().strip()
+    except OSError:
+        pass
+    return ""
+
+
+def _is_loopback_host(host):
+    h = (host or "").split(":")[0].strip("[]").lower()
+    return h in ("127.0.0.1", "localhost", "::1") or h.endswith(".zoth")
+
+
+def _is_loopback_origin(origin):
+    try:
+        from urllib.parse import urlparse
+        h = (urlparse(origin).hostname or "").lower()
+    except Exception:
+        return False
+    return h in ("127.0.0.1", "localhost", "::1") or h.endswith(".zoth")
 
 cursor_mgr = CursorManager()
 input_eng = InputEngine()
@@ -27,25 +62,95 @@ cursor_mgr.spawn("zoth", name="Zoth", color="#f5b82e", icon="arrow", x=960, y=54
 cursor_mgr.spawn("sentinel", name="Sentinel", color="#ef4444", icon="target", x=520, y=360)
 
 class CursorAPIHandler(http.server.BaseHTTPRequestHandler):
-    def send_cors_json(self, status, payload):
+    # Neutral banner (no interpreter fingerprint).
+    server_version = "ZothCursorz"
+    sys_version = ""
+
+    def _guard_host(self):
+        if _is_loopback_host(self.headers.get("Host")):
+            return True
+        self._send_json(403, {"error": "forbidden"})
+        return False
+
+    def _check_auth(self):
+        """Token gate for state-changing methods. Active when a token is
+        configured (env wins, then ~/.config/zoth/cursorz-token, chmod 600).
+        Unconfigured daemons stay usable locally but log a loud warning on
+        every hardware-executing request — set a token to silence it."""
+        token = _get_configured_token()
+        if not token:
+            return True
+        auth = self.headers.get("Authorization", "")
+        provided = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        if provided and hmac.compare_digest(provided, token):
+            return True
+        self._send_json(401, {"error": "unauthorized", "message": "Valid Bearer token required"})
+        return False
+
+    def _cors_headers(self):
+        origin = self.headers.get("Origin") or ""
+        if _is_loopback_origin(origin):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+
+    def _security_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+
+    def _send_json(self, status, payload):
+        body = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self._cors_headers()
+        self._security_headers()
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(json.dumps(payload).encode("utf-8"))
+        self.wfile.write(body)
+
+    def send_cors_json(self, status, payload):
+        self._send_json(status, payload)
+
+    def _read_json_body(self):
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except (ValueError, TypeError):
+            length = 0
+        if length <= 0:
+            return {}
+        if length > MAX_BODY_BYTES:
+            raise ValueError("body too large")
+        try:
+            raw = self.rfile.read(length)
+            data = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise ValueError("malformed json")
+        if not isinstance(data, dict):
+            raise ValueError("malformed json")
+        return data
+
+    def _maybe_warn_no_token(self, hardware):
+        global _token_warned
+        if hardware and not _get_configured_token() and not _token_warned:
+            _token_warned = True
+            sys.stderr.write("[zoth-cursorz-daemon] WARNING: hardware control is UNPROTECTED (no token configured). Set ZOTH_CURSORZ_TOKEN or ~/.config/zoth/cursorz-token (chmod 600).\n")
 
     def do_OPTIONS(self):
+        if not self._guard_host():
+            return
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self._cors_headers()
+        self.send_header("Content-Length", "0")
+        self._security_headers()
         self.end_headers()
 
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if not self._guard_host():
+            return
 
         if path == "/health" or path == "/api/health":
             self.send_cors_json(200, {
@@ -86,12 +191,17 @@ class CursorAPIHandler(http.server.BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length) if content_length > 0 else b"{}"
+        if not self._guard_host():
+            return
+        if not self._check_auth():
+            return
         try:
-            data = json.loads(body.decode("utf-8")) if body else {}
-        except Exception:
-            data = {}
+            data = self._read_json_body()
+        except ValueError as exc:
+            msg = str(exc)
+            self.send_cors_json(413 if msg == "body too large" else 400,
+                                {"error": msg})
+            return
 
         # 1. Spawn a new virtual agent cursor
         if path == "/api/cursors/spawn":
@@ -118,6 +228,7 @@ class CursorAPIHandler(http.server.BaseHTTPRequestHandler):
             
             # If physical execution requested
             if data.get("execute_hardware", False):
+                self._maybe_warn_no_token(True)
                 input_eng.mouse_move(x, y)
 
             self.send_cors_json(200, {"success": True, "cursor": cur.to_dict()})
@@ -131,6 +242,7 @@ class CursorAPIHandler(http.server.BaseHTTPRequestHandler):
             cur = cursor_mgr.update_click(agent_id, click_type)
 
             if data.get("execute_hardware", False):
+                self._maybe_warn_no_token(True)
                 input_eng.mouse_click(button=click_type, double=double)
 
             self.send_cors_json(200, {"success": True, "cursor": cur.to_dict() if cur else None})
@@ -138,6 +250,7 @@ class CursorAPIHandler(http.server.BaseHTTPRequestHandler):
 
         # 4. Computer-Use Action Dispatch (Human-Like Execution)
         if path == "/api/action":
+            self._maybe_warn_no_token(True)
             action = data.get("action", "")
             agent_id = data.get("agent_id", "1nc0gn30")
 
@@ -184,6 +297,10 @@ class CursorAPIHandler(http.server.BaseHTTPRequestHandler):
     def do_DELETE(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        if not self._guard_host():
+            return
+        if not self._check_auth():
+            return
         if path.startswith("/api/cursors/"):
             agent_id = path.split("/")[-1]
             ok = cursor_mgr.remove(agent_id)

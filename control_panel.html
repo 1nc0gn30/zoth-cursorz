@@ -326,7 +326,7 @@
     <div>
       <div class="section-title">
         <span>Active Agent Cursors</span>
-        <button style="flex: 0; padding: 4px 10px;" onclick="spawnAgentModal()">+ Spawn Agent</button>
+        <button style="flex: 0; padding: 4px 10px;" data-action="spawn-modal">+ Spawn Agent</button>
       </div>
 
       <div class="cursor-grid" id="cursors-container">
@@ -340,16 +340,16 @@
         Simulate concurrent multi-agent autonomous computer use. Multiple agents glide their dedicated cursors, inspect screen elements, and execute actions simultaneously without blocking each other.
       </p>
       <div class="macro-actions">
-        <button class="btn-macro btn-primary" onclick="runChoreographyDemo()">
+        <button class="btn-macro btn-primary" data-action="choreo">
           ▶ Run Tri-Agent Dance (1nc0gn30 + Zoth + Sentinel)
         </button>
-        <button class="btn-macro" onclick="gatherToCenter()">
+        <button class="btn-macro" data-action="gather">
           ⛶ Gather to Center
         </button>
-        <button class="btn-macro" onclick="scatterToCorners()">
+        <button class="btn-macro" data-action="scatter">
           ⤢ Scatter to Corners
         </button>
-        <button class="btn-macro btn-danger" onclick="triggerPresetReviewDemo()">
+        <button class="btn-macro btn-danger" data-action="preset-review">
           ⚠ Trigger Visual Drift Pre-Analysis Modal
         </button>
       </div>
@@ -383,28 +383,28 @@
         const card = document.createElement('div');
         card.className = 'cursor-card';
         card.innerHTML = `
-          <div class="card-glow" style="background: ${c.color}"></div>
+          <div class="card-glow" style="background: ${safeColor(c.color)}"></div>
           <div class="card-head">
             <div class="agent-meta">
-              <div class="agent-avatar" style="background: ${c.color}22; color: ${c.color}; border: 1px solid ${c.color}66;">
-                ${c.symbol || '◈'}
+              <div class="agent-avatar" style="background: ${safeColor(c.color)}22; color: ${safeColor(c.color)}; border: 1px solid ${safeColor(c.color)}66;">
+                ${escapeHtml(c.symbol) || '◈'}
               </div>
               <div>
-                <div class="agent-name">${c.name}</div>
+                <div class="agent-name">${escapeHtml(c.name)}</div>
                 <div class="agent-coords">X: ${Math.round(c.x)} | Y: ${Math.round(c.y)}</div>
               </div>
             </div>
-            <span style="font-size: 10px; color: ${c.color}; font-weight: 700; text-transform: uppercase;">${c.icon}</span>
+            <span style="font-size: 10px; color: ${safeColor(c.color)}; font-weight: 700; text-transform: uppercase;">${escapeHtml(c.icon)}</span>
           </div>
 
           <div class="action-badge">
-            <div class="pulse-dot" style="background: ${c.color}; box-shadow: 0 0 8px ${c.color};"></div>
-            <span>${c.action_text || 'Active / Ready for task'}</span>
+            <div class="pulse-dot" style="background: ${safeColor(c.color)}; box-shadow: 0 0 8px ${safeColor(c.color)};"></div>
+            <span>${escapeHtml(c.action_text) || 'Active / Ready for task'}</span>
           </div>
 
           <div class="controls-row">
-            <button onclick="pingClick('${c.agent_id}')">⚡ Click</button>
-            <button onclick="randomStep('${c.agent_id}', ${c.x}, ${c.y})">↗ Glide</button>
+            <button data-action="ping" data-id="${escapeHtml(c.agent_id)}">⚡ Click</button>
+            <button data-action="glide" data-id="${escapeHtml(c.agent_id)}" data-x="${Number(c.x) || 0}" data-y="${Number(c.y) || 0}">↗ Glide</button>
           </div>
         `;
         container.appendChild(card);
@@ -519,6 +519,28 @@
 
     setInterval(fetchCursors, 800);
     fetchCursors();
-  </script>
+  
+    function escapeHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
+        return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+      });
+    }
+    function safeColor(c) {
+      const s = String(c || '').trim();
+      return /^#[0-9a-fA-F]{3,8}$/.test(s) ? s : '#39d353';
+    }
+    document.addEventListener('click', function (e) {
+      const el = e.target.closest('[data-action]');
+      if (!el) return;
+      const a = el.dataset.action;
+      if (a === 'spawn-modal') spawnAgentModal();
+      else if (a === 'choreo') runChoreographyDemo();
+      else if (a === 'gather') gatherToCenter();
+      else if (a === 'scatter') scatterToCorners();
+      else if (a === 'preset-review') triggerPresetReviewDemo();
+      else if (a === 'ping') pingClick(el.dataset.id);
+      else if (a === 'glide') randomStep(el.dataset.id, Number(el.dataset.x), Number(el.dataset.y));
+    });
+</script>
 </body>
 </html>

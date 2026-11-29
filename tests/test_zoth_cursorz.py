@@ -203,6 +203,82 @@ def test_daemon_http_api_isolated(tmp_path, monkeypatch):
         srv.server_close()
 
 
+def _raw_request(port, method, path, headers, body=None):
+    import http.client
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    conn.putrequest(method, path, skip_host=True)
+    for k, v in headers.items():
+        conn.putheader(k, v)
+    conn.endheaders(body)
+    resp = conn.getresponse()
+    out = (resp.status, dict(resp.getheaders()), resp.read())
+    conn.close()
+    return out
+
+
+def test_daemon_http_guards_and_token_gate(tmp_path, monkeypatch):
+    from daemon import server as daemon_server
+
+    isolated_mgr = CursorManager()
+    monkeypatch.setattr(daemon_server, "cursor_mgr", isolated_mgr)
+    monkeypatch.setenv("ZOTH_CURSORZ_TOKEN", "")
+    if "CURSORZ_API_TOKEN" in __import__("os").environ:
+        monkeypatch.delenv("CURSORZ_API_TOKEN")
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), daemon_server.CursorAPIHandler)
+    port = srv.server_port
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        # Host allowlist.
+        code, _, _ = _raw_request(port, "GET", "/api/health", {"Host": "evil.example.com"})
+        assert code == 403
+        code, _, _ = _raw_request(port, "GET", "/api/cursors", {"Host": "169.254.169.254"})
+        assert code == 403
+        # CORS echo loopback-only + security headers + neutral banner.
+        code, headers, _ = _raw_request(port, "GET", "/api/health",
+                                        {"Host": "127.0.0.1", "Origin": "http://127.0.0.1:3000"})
+        assert code == 200
+        assert headers.get("Access-Control-Allow-Origin") == "http://127.0.0.1:3000"
+        assert headers.get("Vary") == "Origin"
+        assert headers.get("X-Content-Type-Options") == "nosniff"
+        assert headers.get("Referrer-Policy") == "no-referrer"
+        assert "Python" not in headers.get("Server", "")
+        _, headers, _ = _raw_request(port, "GET", "/api/health",
+                                     {"Host": "127.0.0.1", "Origin": "https://evil.example.com"})
+        assert "Access-Control-Allow-Origin" not in headers
+        # Malformed JSON is 400, never silent {}.
+        code, _, body = _raw_request(port, "POST", "/api/cursors/spawn",
+                                     {"Host": "127.0.0.1", "Content-Type": "application/json",
+                                      "Content-Length": "7"}, body=b"{broken")
+        assert code == 400
+        assert b"malformed json" in body
+        # Oversize body refused before reading.
+        big = b'{"x": "' + b"y" * (2 * 1024 * 1024) + b'"}'
+        code, _, body = _raw_request(port, "POST", "/api/cursors/spawn",
+                                     {"Host": "127.0.0.1", "Content-Type": "application/json",
+                                      "Content-Length": str(len(big))}, body=big)
+        assert code == 413
+        # Token gate activates when configured.
+        monkeypatch.setenv("ZOTH_CURSORZ_TOKEN", "sekret-token")
+        code, _, body = _raw_request(port, "POST", "/api/cursors/spawn",
+                                     {"Host": "127.0.0.1", "Content-Type": "application/json",
+                                      "Content-Length": "2"}, body=b"{}")
+        assert code == 401
+        ok_body = json.dumps({"agent_id": "authed"}).encode()
+        code, _, body = _raw_request(port, "POST", "/api/cursors/spawn",
+                                     {"Host": "127.0.0.1", "Content-Type": "application/json",
+                                      "Content-Length": str(len(ok_body)),
+                                      "Authorization": "Bearer sekret-token"}, body=ok_body)
+        assert code == 201, body
+        # GET stays open (read-only telemetry).
+        code, _, _ = _raw_request(port, "GET", "/api/cursors", {"Host": "127.0.0.1"})
+        assert code == 200
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_vlm_adapters_offline_helpers(tmp_path):
     dummy_img = tmp_path / "frame.png"
     dummy_img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
