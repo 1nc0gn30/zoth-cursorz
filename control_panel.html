@@ -138,6 +138,12 @@
       transform: translateY(-2px);
     }
 
+    .cursor-card { cursor: pointer; }
+    .cursor-card.deep-flash {
+      border-color: var(--accent-zoth);
+      box-shadow: 0 0 0 2px var(--accent-zoth), 0 0 24px rgba(245, 184, 46, 0.35);
+    }
+
     .card-glow {
       position: absolute;
       top: 0;
@@ -316,7 +322,7 @@
       </div>
     </div>
     <div class="stats">
-      <div class="stat-pill">Daemon: <span class="stat-val" style="color: #39d353">Online :9990</span></div>
+      <div class="stat-pill">Daemon: <span class="stat-val" id="daemon-pill" style="color: #39d353">Online :9990</span></div>
       <div class="stat-pill">Overlay: <span class="stat-val" style="color: #38bdf8">Visible (Transparent)</span></div>
       <div class="stat-pill">Agents Active: <span class="stat-val" id="agent-count">3</span></div>
     </div>
@@ -326,6 +332,7 @@
     <div>
       <div class="section-title">
         <span>Active Agent Cursors</span>
+        <button style="flex: 0; padding: 4px 10px;" id="btnCopyAgentLink" aria-label="Copy link to selected agent">⧉ Copy Agent Link</button>
         <button style="flex: 0; padding: 4px 10px;" data-action="spawn-modal">+ Spawn Agent</button>
       </div>
 
@@ -361,17 +368,52 @@
     <div>Port: <code>http://127.0.0.1:9990</code> | Overlay: <code>3840x1080 Full Virtual Span</code></div>
   </footer>
 
+  <script src="agent_share.js"></script>
   <script>
     const DAEMON_URL = 'http://127.0.0.1:9990';
+    let SELAGENT = null;
+    function syncAgentHash() {
+      try {
+        if (typeof AgentShare === 'undefined') return;
+        const h = AgentShare.buildAgentHash(SELAGENT);
+        window.history.replaceState(null, '', h || window.location.pathname);
+      } catch (e) {}
+    }
+    function applyAgentDeepLink() {
+      try {
+        if (typeof AgentShare === 'undefined') return;
+        const id = AgentShare.parseAgentHash(window.location.hash || '');
+        if (!id) return;
+        SELAGENT = id;
+        const card = document.querySelector('.cursor-card[data-agent="' + id.replace(/"/g, '') + '"]');
+        if (card) {
+          card.scrollIntoView({ block: 'center' });
+          card.classList.add('deep-flash');
+          setTimeout(() => card.classList.remove('deep-flash'), 2000);
+        }
+      } catch (e) {}
+    }
 
+    let daemonDownLogged = false;
+    function setDaemonPill(online) {
+      const pill = document.getElementById('daemon-pill');
+      if (!pill) return;
+      pill.textContent = online ? 'Online :9990' : 'OFFLINE :9990';
+      pill.style.color = online ? '#39d353' : '#ef4444';
+    }
     async function fetchCursors() {
       try {
         const res = await fetch(`${DAEMON_URL}/api/cursors`);
         const data = await res.json();
         renderCursors(data.cursors);
         document.getElementById('agent-count').innerText = data.count;
+        daemonDownLogged = false;
+        setDaemonPill(true);
       } catch (e) {
-        console.error("Daemon poll error", e);
+        setDaemonPill(false);
+        renderCursors([]);
+        document.getElementById('agent-count').innerText = '0';
+        if (!daemonDownLogged) { console.error("Daemon poll error", e); daemonDownLogged = true; }
       }
     }
 
@@ -381,7 +423,8 @@
 
       cursors.forEach(c => {
         const card = document.createElement('div');
-        card.className = 'cursor-card';
+        card.className = 'cursor-card' + ((typeof AgentShare !== 'undefined' && SELAGENT && String(c.agent_id) === SELAGENT) ? ' deep-flash' : '');
+        card.setAttribute('data-agent', String(c.agent_id || ''));
         card.innerHTML = `
           <div class="card-glow" style="background: ${safeColor(c.color)}"></div>
           <div class="card-head">
@@ -519,6 +562,34 @@
 
     setInterval(fetchCursors, 800);
     fetchCursors();
+    document.getElementById('cursors-container').addEventListener('click', (ev) => {
+      const card = ev.target && ev.target.closest ? ev.target.closest('.cursor-card') : null;
+      if (!card || ev.target.closest('button')) return;
+      SELAGENT = card.getAttribute('data-agent') || null;
+      syncAgentHash();
+      document.querySelectorAll('.cursor-card.deep-flash').forEach((el) => el.classList.remove('deep-flash'));
+      if (SELAGENT) card.classList.add('deep-flash');
+    });
+    setTimeout(applyAgentDeepLink, 1200);
+    const btnCopyAgent = document.getElementById('btnCopyAgentLink');
+    if (btnCopyAgent) btnCopyAgent.addEventListener('click', () => {
+      let h = '';
+      try {
+        if (typeof AgentShare !== 'undefined') h = AgentShare.buildAgentHash(SELAGENT);
+      } catch (e) { h = ''; }
+      if (!h) {
+        btnCopyAgent.textContent = 'Select an agent first';
+        setTimeout(() => { btnCopyAgent.textContent = '⧉ Copy Agent Link'; }, 1500);
+        return;
+      }
+      const url = window.location.origin + window.location.pathname + h;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(url).then(() => {
+          btnCopyAgent.textContent = '✓ Agent Link Copied';
+          setTimeout(() => { btnCopyAgent.textContent = '⧉ Copy Agent Link'; }, 1500);
+        }).catch(() => {});
+      }
+    });
   
     function escapeHtml(s) {
       return String(s == null ? '' : s).replace(/[&<>"']/g, function (ch) {
